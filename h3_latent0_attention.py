@@ -36,13 +36,63 @@ import comfy.quant_ops
 WHO = "H3 Latent 0 Attention"
 
 # Which ways of doing the balanced attention work on this machine: None = not tried yet, True / False once known.
-_WORKS = {"sage": None, "own": None, "torch": None, "mask": None}
+_WORKS = {"sage": None, "own": None, "torch": None, "mask": None, "flash": None}
+_HAS_FLASH = {}
+
+
+
+def _skips_attention(fn):
+    """True for a whole-block replacement that does its own attention and never calls the block's attention forward
+    (MAINodes' H3 Streamed Blocks), so an attention patch on that block would be skipped."""
+    f = getattr(fn, "__func__", fn)
+    mod = str(getattr(f, "__module__", "") or "") + " " + str(getattr(getattr(f, "__code__", None), "co_filename", "") or "")
+    return "vram_lab" in mod
+
+def _stream_cfg(fn):
+    """The settings of a MAINodes H3 Streamed Blocks replacement (read from its closure), or None."""
+    f = getattr(fn, "__func__", fn)
+    for cell in getattr(f, "__closure__", None) or ():
+        try:
+            c = cell.cell_contents
+        except ValueError:
+            continue
+        if isinstance(c, dict) and "q_chunk" in c and "kv_block" in c:
+            return c
+    return None
+
+
+def _stream_takes_override(cfg):
+    """True when the streamed block does its attention through ComfyUI's attention function (its exact bf16 mode),
+    where an attention override is honoured. Its approximate K/V stores and kv_block use their own kernels."""
+    return cfg is not None and not cfg.get("kv_block") and not any(
+        cfg.get(k) for k in ("kv_int8", "kv_sage", "kv_fp4", "kv_mix"))
 
 
 def _torch_lse(q, k, v, scale):
     """PyTorch's memory-efficient attention kernel, which also returns each row's log-sum-exp. q, k, v: [B, H, T, D]."""
     o, lse = torch.ops.aten._scaled_dot_product_efficient_attention(q, k, v, None, True, 0.0, False, scale=scale)[:2]
     return o, lse.float()[..., :q.shape[2]]
+
+
+def _flash_lse(q, k, v, scale):
+    """PyTorch's flash attention kernel, which also returns each row's log-sum-exp. It's what ComfyUI's PyTorch
+    attention runs on for fp16 / bf16 where PyTorch is built with it (Linux; the Windows builds are not), so the
+    balanced attention takes one full pass there instead of two. From claudia (TSC). q, k, v: [B, H, T, D]."""
+    r = torch.ops.aten._scaled_dot_product_flash_attention(q, k, v, 0.0, False, False, scale=scale)
+    return r[0], r[1].float()[..., :q.shape[2]]
+
+
+def _has_flash(q):
+    """Whether PyTorch's flash kernel runs for this device and dtype (checked once, quietly, with a tiny call)."""
+    ck = (str(q.device), str(q.dtype))
+    if ck not in _HAS_FLASH:
+        try:
+            t = torch.zeros(1, 1, 8, 8, device=q.device, dtype=q.dtype)
+            _flash_lse(t, t, t, 8 ** -0.5)
+            _HAS_FLASH[ck] = True
+        except Exception:
+            _HAS_FLASH[ck] = False
+    return _HAS_FLASH[ck]
 
 
 def _sage_lse(q, k, v, scale):
@@ -70,21 +120,93 @@ def _under_sparse(override):
     return True, under
 
 
+def _is_oom(exc):
+    return isinstance(exc, getattr(comfy.model_management, "OOM_EXCEPTION", ())) or "out of memory" in str(exc).lower()
+
+
+_GROUP_CAP = {}     # tokens in the call -> the most heads that fitted at once, learned when the card was full
+
+
+def _by_head_groups(run, put, sizes, tokens):
+    """Do the attention one head group at a time (heads are independent, so the result is the same). When a group
+    doesn't fit on the card it is split in two and tried again, down to one head; the size that fitted is kept for
+    later calls of the same length, so they start there."""
+    cap = _GROUP_CAP.get(tokens)
+    work, hs = [], 0
+    for size in sizes:
+        a, he = hs, hs + size
+        while cap and he - a > cap:
+            work.append((a, a + cap))
+            a += cap
+        work.append((a, he))
+        hs = he
+    while work:
+        a, b = work.pop(0)
+        full = False
+        try:
+            o = run(a, b)
+        except Exception as exc:
+            if not _is_oom(exc) or b - a <= 1:
+                raise
+            full = True
+        if full:
+            half = (b - a + 1) // 2
+            if _GROUP_CAP.get(tokens) != half:
+                logging.info("[%s] the card was full; doing this attention in smaller head groups (%d heads at a "
+                             "time instead of %d)", WHO, half, b - a)
+            _GROUP_CAP[tokens] = min(half, _GROUP_CAP.get(tokens) or half)
+            _make_room(quiet=True)
+            # everything still to do in this call is cut to the new size too, so the groups after this one don't
+            # each have to fail before they are split
+            cap = _GROUP_CAP[tokens]
+            todo, work = [(a, b)] + work, []
+            for x, y in todo:
+                while y - x > cap:
+                    work.append((x, x + cap))
+                    x += cap
+                work.append((x, y))
+            continue
+        put(a, b, o)
+        del o
+
+
+def _make_room(quiet=False):
+    """Give back the memory PyTorch is holding but not using. Models stay where they are: this runs in the middle of
+    a block, where moving the model that is running isn't safe."""
+    try:
+        import gc
+        if not quiet:
+            logging.info("[%s] the card was full during the balanced attention; clearing unused memory and "
+                         "trying again", WHO)
+        gc.collect()
+        comfy.model_management.soft_empty_cache()
+    except Exception as exc:
+        logging.warning("[%s] could not clear memory: %s", WHO, exc)
+
+
 def _try(name, what, fn):
     """Run one way of doing the balanced attention. The first time it fails it's switched off (and the next way is
     used); once it has worked, a later error is a real one and is raised."""
     if _WORKS[name] is False:
         return None
+    full = False
     try:
         r = fn()
     except Exception as exc:
-        oom = isinstance(exc, getattr(comfy.model_management, "OOM_EXCEPTION", ())) or "out of memory" in str(exc).lower()
-        if _WORKS[name] or oom:              # running out of memory says nothing about whether this way works
+        if _is_oom(exc):                              # running out of memory says nothing about whether this way works
+            full = True
+        elif _WORKS[name]:
             raise
-        _WORKS[name] = False
-        logging.warning("[%s] %s doesn't work here (%s), using the next way (slower) until ComfyUI restarts",
-                        WHO, what, exc)
-        return None
+        else:
+            _WORKS[name] = False
+            logging.warning("[%s] %s doesn't work here (%s), using the next way (slower) until ComfyUI restarts",
+                            WHO, what, exc)
+            return None
+    if full:
+        # outside the except block, so the failed attempt's tensors are already let go. The card was full:
+        # ask ComfyUI to give some memory back and try this once more; a second failure is raised as usual
+        _make_room()
+        r = fn()
     if _WORKS[name] is None:
         _WORKS[name] = True
         logging.info("[%s] balanced attention: %s", WHO, what)
@@ -92,6 +214,7 @@ def _try(name, what, fn):
 
 
 KEY = "h3_latent0_attention"
+BLEND_SLICE = 8192      # tokens per slice in the last step of the balance (keeps its temporaries small)
 
 # The blocks found to carry brightness on H3 (block map, NerdNotes test 21, Nov 2026).
 BRIGHTNESS_BLOCKS = "31-33, 36-38, 40-41, 44, 47"
@@ -219,8 +342,72 @@ class MiniMaxH3Latent0Attention:
                 if fn is None or getattr(fn, "_latent0_keeps_dense", False):
                     continue
 
-                def run(args, extra, _fn=fn):
+                def run(args, extra, _fn=fn, _i=i):
                     original = extra["original_block"]
+                    if _skips_attention(_fn):
+                        # a whole-block replacement that does its own attention (MAINodes' H3 Streamed Blocks)
+                        topts = args.get("transformer_options") or {}
+                        st = topts.get(KEY)
+                        if not (st and st.get("on", True) and st.get("key") is not None):
+                            return _fn(args, extra)
+                        idx = indices(topts, args["img"].shape[0], args["img"].device)
+                        if idx is None:
+                            return _fn(args, extra)
+                        if _stream_takes_override(_stream_cfg(_fn)):
+                            # the streamed block stays as it is (chunked, low memory); each chunk's attention
+                            # comes here through ComfyUI's attention override and gets the balance
+                            if not stats.get("stream_note"):
+                                stats["stream_note"] = True
+                                logging.info("[%s] H3 Streamed Blocks is on: this node's blocks (%s) stay streamed, "
+                                             "with the balance applied to each chunk's attention", WHO, _ranges(chosen))
+                            ki, ci = idx
+                            before = topts.get("optimized_attention_override")
+                            if before is not None:
+                                sparse, under = _under_sparse(before)
+                                if sparse:
+                                    before = under
+
+                            def override(func, q, k, v, heads, mask=None, _before=before, **kw):
+                                def plain(qg, kg, vg, hh, mk):
+                                    if _before is not None:
+                                        return _before(func, qg, kg, vg, hh, mask=mk, **kw)
+                                    return func(qg, kg, vg, hh, mask=mk, **kw)
+                                if mask is not None or not kw.get("skip_reshape") or q.dim() != 4:
+                                    return plain(q, k, v, heads, mask)
+
+                                def own(qg, kg, vg, mask=None):
+                                    hh = qg.shape[1]
+                                    o = plain(qg, kg, vg, hh, mask)
+                                    return o.reshape(qg.shape[0], qg.shape[2], hh, -1).transpose(1, 2)
+                                name = getattr(func, "__name__", "")
+                                if _before is not None:
+                                    route = "own"
+                                elif name == "attention_sage":
+                                    route = "sage"
+                                elif name == "attention_pytorch":
+                                    # no flash (Windows): PyTorch's efficient kernel in one pass. A little slower
+                                    # than two passes of the model's own attention, but it needs no extra
+                                    # value-sized tensor per chunk, and streamed blocks are there to save memory
+                                    route = "flash" if _has_flash(q) else "torch"
+                                else:
+                                    route = "own"
+                                return balanced(q, k, v, ki, ci, _i, route, own)
+
+                            return _fn({**args, "transformer_options": {**topts, "optimized_attention_override": override}},
+                                       extra)
+                        # its approximate modes use their own attention kernels: on calls where the balance
+                        # applies, this block runs H3's normal block so this node's attention is used (more
+                        # memory on those blocks); every other call stays on the replacement
+                        if not stats.get("stream_note"):
+                            stats["stream_note"] = True
+                            logging.info("[%s] H3 Streamed Blocks is on: on latent 0 calls this node's blocks "
+                                         "(%s) run H3's normal block so the balance applies (more memory on "
+                                         "those blocks); every other block stays streamed", WHO, _ranges(chosen))
+                        # run the block itself (not ComfyUI's original_block, which also passes attention=,
+                        # a keyword some block patches, e.g. Kijai's Low VRAM block, don't take)
+                        blk = m.get_model_object("diffusion_model").blocks[_i]
+                        return {"img": blk(args["img"], args["t_emb"], args["mod_segments"], args["rope_freqs"],
+                                           transformer_options=topts)}
 
                     def plain(a):
                         st = (a.get("transformer_options") or {}).get(KEY)
@@ -297,6 +484,8 @@ class MiniMaxH3Latent0Attention:
         #    each contribute (two small passes over only those keys). The ways, fastest that fits first:
         #    - "sage": where Sage is this block's attention. One Sage pass that also returns each row's log-sum-exp;
         #      the shares are exp(log-sum-exp of that part - log-sum-exp of everything).
+        #    - "flash": ComfyUI's PyTorch attention where PyTorch has its flash kernel. One flash pass that also returns
+        #      each row's log-sum-exp, like Sage.
         #    - "own": any other attention the model is set to (PyTorch, Comfy Kitchen, ...). That attention runs
         #      twice: the normal pass, and once more over two marker channels, which reads the shares straight out.
         #    - "torch": PyTorch's memory-efficient kernel for everything (it returns the log-sum-exp too).
@@ -306,7 +495,7 @@ class MiniMaxH3Latent0Attention:
             scale = d ** -0.5
             B, H, T, _ = qb.shape
             S_len = kb.shape[2]
-            if whole and own is not None and route == "own":
+            if whole and own is not None and route in ("own", "flash", "torch"):
                 # full attention, on an attention that takes a bias: latent 0's scores get +log(balance), one pass
                 def with_bias():
                     row = torch.zeros([1, S_len], dtype=kb.dtype, device=kb.device)
@@ -327,12 +516,12 @@ class MiniMaxH3Latent0Attention:
             kK, vK = kb.index_select(2, ki), vb.index_select(2, ki)
             kC, vC = (None, None) if whole else (kb.index_select(2, ci), vb.index_select(2, ci))
 
-            def with_lse(main):
+            def with_lse(main, small=_torch_lse):
                 out, lse = main()
-                oK, lseK = _torch_lse(qb, kK, vK, scale)
+                oK, lseK = small(qb, kK, vK, scale)
                 if whole:                                # full attention: the context's part isn't needed
                     return out, oK, None, torch.exp(lseK - lse).unsqueeze(-1), None
-                oC, lseC = _torch_lse(qb, kC, vC, scale)
+                oC, lseC = small(qb, kC, vC, scale)
                 return out, oK, oC, torch.exp(lseK - lse).unsqueeze(-1), torch.exp(lseC - lse).unsqueeze(-1)
 
             def with_own():
@@ -350,9 +539,12 @@ class MiniMaxH3Latent0Attention:
                 return out, oK, oC, pK, pC
 
             r = None
+            if route == "flash":
+                r = _try("flash", "PyTorch's flash kernel, one pass",
+                         lambda: with_lse(lambda: _flash_lse(qb, kb, vb, scale), _flash_lse))
             if route == "sage":
                 r = _try("sage", "Sage", lambda: with_lse(lambda: _sage_lse(qb, kb, vb, scale)))
-            if r is None and own is not None and route in ("sage", "own"):
+            if r is None and own is not None and route in ("sage", "own", "flash"):
                 r = _try("own", "the attention the model is set to", with_own)
             if r is None:
                 r = _try("torch", "PyTorch's memory-efficient kernel", lambda: with_lse(lambda: _torch_lse(qb, kb, vb, scale)))
@@ -386,7 +578,13 @@ class MiniMaxH3Latent0Attention:
             if whole:
                 # latent 0's weights x balance, then everything renormalised: every other part gives up a little
                 z = 1.0 + (b - 1.0) * pK
-                out = ((out.float() + (b - 1.0) * pK * oK.float()) / z).to(out.dtype)
+                # in slices of tokens (from claudia / TSC): the fp32 temporaries stay slice-sized on long shots
+                for t0 in range(0, T, BLEND_SLICE):
+                    sl = slice(t0, t0 + BLEND_SLICE)
+                    o = out[:, :, sl].float()
+                    o.add_((b - 1.0) * pK[:, :, sl] * oK[:, :, sl].float()).div_(z[:, :, sl])
+                    out[:, :, sl] = o.to(out.dtype)
+                    del o
                 if not stats["logged"]:
                     stats["logged"] = True
                     log_shares(blk, ki, pK, b * pK / z)
@@ -395,7 +593,13 @@ class MiniMaxH3Latent0Attention:
             denom = b * pK + pC
             new_pK = torch.where(denom > 1e-12, sh * b * pK / denom.clamp_min(1e-12), pK)
             delta = new_pK - pK                                         # latent 0 gains delta, context loses delta
-            out = (out.float() + delta * (oK.float() - oC.float())).to(out.dtype)
+            # in slices of tokens (from claudia / TSC): the fp32 temporaries stay slice-sized on long shots
+            for t0 in range(0, T, BLEND_SLICE):
+                sl = slice(t0, t0 + BLEND_SLICE)
+                o = oK[:, :, sl].float()
+                o.sub_(oC[:, :, sl].float()).mul_(delta[:, :, sl]).add_(out[:, :, sl].float())
+                out[:, :, sl] = o.to(out.dtype)
+                del o
             if not stats["logged"]:
                 stats["logged"] = True
                 log_shares(blk, ki, pK, new_pK, pC, sh - new_pK)
@@ -437,7 +641,11 @@ class MiniMaxH3Latent0Attention:
 
                 picked = "optimized_attention_override" in topts or getattr(pref, "function", None) is not None
                 default = getattr(comfy_attention.optimized_attention, "__name__", "")
-                return ("sage" if not picked and default == "attention_sage" else "own"), own
+                if not picked and default == "attention_sage":
+                    return "sage", own
+                # ComfyUI on its PyTorch attention: one pass on the flash kernel where PyTorch has it (the forward
+                # below checks), otherwise the same two passes as any other attention
+                return ("flash" if not picked and default == "attention_pytorch" else "own"), own
 
             def forward(self, x, rope_freqs=None, transformer_options={}):
                 topts = transformer_options if isinstance(transformer_options, dict) else {}
@@ -480,13 +688,18 @@ class MiniMaxH3Latent0Attention:
                 # follows Kijai's low VRAM head_chunks when it's set
                 n = max(1, min(int(topts.get("minimax_head_chunks", 4) or 4), self.heads))
                 route, own = how(self, topts)
+                if route == "flash" and not _has_flash(q):
+                    route = "own"
                 out = torch.empty((s_len, self.heads * self.head_dim), dtype=dtype, device=device)
-                hs = 0
-                for size in [self.heads // n + (1 if i < self.heads % n else 0) for i in range(n)]:
-                    he = hs + size
-                    o = balanced(q[:, hs:he], k[:, hs:he], v[:, hs:he], ki, ci, blk, route, own)
-                    out[:, hs * self.head_dim:he * self.head_dim] = o.squeeze(0)
-                    hs = he
+                hd = self.head_dim
+
+                def run(a, b):
+                    return balanced(q[:, a:b], k[:, a:b], v[:, a:b], ki, ci, blk, route, own)
+
+                def put(a, b, o):
+                    out[:, a * hd:b * hd] = o.squeeze(0)
+
+                _by_head_groups(run, put, [self.heads // n + (1 if i < self.heads % n else 0) for i in range(n)], s_len)
                 del q, k, v
                 return self.out_proj(out)
             return forward
