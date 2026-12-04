@@ -6396,7 +6396,7 @@
         "Node name for S&R": "MiniMaxH3Latent0Attention"
       },
       "widgets_values": [
-        20.0,
+        10.0,
         "brightness blocks",
         "31-33, 36-38, 40-41, 44, 47",
         0,
@@ -6528,7 +6528,7 @@
         "Node name for S&R": "MiniMaxH3Latent0Attention"
       },
       "widgets_values": [
-        20.0,
+        10.0,
         "brightness blocks",
         "31-33, 36-38, 40-41, 44, 47",
         0,
@@ -6637,7 +6637,7 @@
         "Node name for S&R": "MiniMaxH3Latent0Attention"
       },
       "widgets_values": [
-        20.0,
+        10.0,
         "brightness blocks",
         "31-33, 36-38, 40-41, 44, 47",
         0,
@@ -6746,7 +6746,7 @@
         "Node name for S&R": "MiniMaxH3Latent0Attention"
       },
       "widgets_values": [
-        20.0,
+        10.0,
         "brightness blocks",
         "31-33, 36-38, 40-41, 44, 47",
         0,
@@ -6855,7 +6855,7 @@
         "Node name for S&R": "MiniMaxH3Latent0Attention"
       },
       "widgets_values": [
-        20.0,
+        10.0,
         "brightness blocks",
         "31-33, 36-38, 40-41, 44, 47",
         0,

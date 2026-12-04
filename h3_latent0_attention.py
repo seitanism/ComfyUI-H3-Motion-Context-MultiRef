@@ -239,7 +239,7 @@ class MiniMaxH3Latent0Attention:
             "latent": ("LATENT", {"tooltip": "H3 Motion Context Noise's latent output. Tells this node which latent is "
                                              "latent 0 (when latent_0_protection is on). Only read: the "
                                              "latent still goes from Motion Context Noise to the sampler as before."}),
-            "balance": ("FLOAT", {"default": 20.0, "min": 0.0, "max": 100000.0, "step": 0.01, "round": 0.01,
+            "balance": ("FLOAT", {"default": 10.0, "min": 0.0, "max": 100000.0, "step": 0.01, "round": 0.01,
                 "tooltip": "A weight on latent 0. 20 = each latent 0 token counts 20 times as much as it "
                            "normally would when attention is shared out. 1 = off.\n"
                            "context group: shares out only between latent 0 and the other held frames, so 20 ends up as "
