@@ -60,7 +60,7 @@ _PRORES_PROFILES = {
     "4444": (4, "yuv444p10le"),
     "4444 XQ": (5, "yuv444p10le"),
 }
-_DEFAULT_PRORES_TYPE = "422 HQ"
+_DEFAULT_PRORES_TYPE = "422"
 _OUTPUT_FORMATS = ["yuv420p", "yuv420p10le", "lossless_ffv1", "ProRes"]
 _PRORES_TYPE_INPUT = (list(_PRORES_PROFILES), {"default": _DEFAULT_PRORES_TYPE})
 

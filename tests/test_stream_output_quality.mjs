@@ -15,7 +15,7 @@ for (const [file, name] of [
 ]) {
     const workflow = JSON.parse(readFileSync(new URL(`example_workflows/${file}`, root), "utf8"));
     const legacy = workflow.nodes.find((node) => node.type === name);
-    const defaults = { ...legacy.widgets_values_named, prores_type: "422 HQ" };
+    const defaults = { ...legacy.widgets_values_named, prores_type: "422" };
     let oldCallbackValue;
 
     class Node {
@@ -53,7 +53,7 @@ for (const [file, name] of [
     }
 
     extension.beforeRegisterNodeDef(Node, {
-        name, input: { optional: { prores_type: [[], { default: "422 HQ" }] } },
+        name, input: { optional: { prores_type: [[], { default: "422" }] } },
     });
 
     const node = new Node();
@@ -75,7 +75,7 @@ for (const [file, name] of [
     assert.equal(oldCallbackValue, "ProRes");
     assert.deepEqual(node.visibleQuality(), ["prores_type"]);
     assert.equal(node.widget("prores_type").label, "ProRes profile");
-    assert.equal(node.widget("prores_type").value, "422 HQ");
+    assert.equal(node.widget("prores_type").value, "422");
     node.widget("prores_type").value = "4444 XQ";
     node.changeFormat("lossless_ffv1");
     assert.deepEqual(node.visibleQuality(), []);

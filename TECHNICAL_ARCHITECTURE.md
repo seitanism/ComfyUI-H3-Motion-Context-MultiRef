@@ -557,7 +557,7 @@ The AV streamer builds the final audio waveform separately using exact absolute 
 
 ### ProRes editing output
 
-After installing the updated MultiRef package, restart ComfyUI and refresh the browser. In **H3 Stream Final Music Video to VHS** or **H3 Stream AV Extensions to VHS**, set **pix_fmt** to **ProRes** and choose a **ProRes profile**. The default is **422 HQ**. The node shows **crf** for H.264 and hides the quality row for `lossless_ffv1`. The CRF and ProRes profile values are saved independently. If you saved a workflow with a profile directly in **pix_fmt**, select **ProRes** and pick that profile again.
+After installing the updated MultiRef package, restart ComfyUI and refresh the browser. In **H3 Stream Final Music Video to VHS** or **H3 Stream AV Extensions to VHS**, set **pix_fmt** to **ProRes** and choose a **ProRes profile**. The default is **422**. The node shows **crf** for H.264 and hides the quality row for `lossless_ffv1`. The CRF and ProRes profile values are saved independently. If you saved a workflow with a profile directly in **pix_fmt**, select **ProRes** and pick that profile again.
 
 ProRes MOV is a lossy editing intermediate for apps such as DaVinci Resolve. Use `lossless_ffv1` for lossless encoding. Browser previews depend on browser codec support. API workflows select ProRes with `pix_fmt="ProRes"` and can set the optional `prores_type` input to any of the profile names below.
 

@@ -56,17 +56,17 @@ def test_prores_dispatch(h3, monkeypatch, choice, number, pixel_format, profile,
     assert "crf" not in calls[0][1]
 
 
-def test_prores_profile_is_optional_and_defaults_to_hq(h3, monkeypatch):
+def test_prores_profile_is_optional_and_defaults_to_422(h3, monkeypatch):
     stream, prores = h3
     for node in (stream.MiniMaxH3StreamLiveMusicVideoToVHS,
                  stream.MiniMaxH3StreamLiveExtensionAVToVHS):
         schema = node.INPUT_TYPES()
         assert "prores_type" not in schema["required"]
-        assert schema["optional"]["prores_type"] == ([p[0] for p in PROFILES], {"default": "422 HQ"})
+        assert schema["optional"]["prores_type"] == ([p[0] for p in PROFILES], {"default": "422"})
     monkeypatch.setattr(stream, "_resolve_vhs_video_combine", lambda: object)
     monkeypatch.setattr(prores, "combine_prores", lambda _vhs, _common, profile, *_: profile)
     args = (object(), None, "sample", "ProRes", 19, False, False, True, None, None, "test")
-    assert stream._run_vhs_h264(*args) == (3, "yuv422p10le")
+    assert stream._run_vhs_h264(*args) == (2, "yuv422p10le")
     with pytest.raises(ValueError, match="Unknown ProRes profile"):
         stream._run_vhs_h264(*args, prores_type="unknown")
 
@@ -272,7 +272,7 @@ def test_installed_vhs_seven_clip_music_timing(h3, installed_vhs, monkeypatch):
     audio = {"waveform": torch.zeros((1, 2, 92 * 48000)), "sample_rate": 48000}
     result = stream.MiniMaxH3StreamLiveMusicVideoToVHS().stream_to_vhs(
         video_vae=None, master_audio=audio, input_count=7, context_frames=39,
-        video_overlap_frames=39, pix_fmt="ProRes", prores_type="422 HQ", trim_to_audio=False,
+        video_overlap_frames=39, pix_fmt="ProRes", trim_to_audio=False,
         filename_prefix="seven-clips", **clips,
     )
     assert decoded == released == list(range(1, 8))
@@ -281,6 +281,7 @@ def test_installed_vhs_seven_clip_music_timing(h3, installed_vhs, monkeypatch):
         [ffprobe, "-v", "error", "-show_streams", "-of", "json", movie]
     ))
     video, soundtrack = info["streams"]
+    assert video["profile"] == "Standard"
     assert int(video["nb_frames"]) == 2164
     assert video["avg_frame_rate"] == "24/1"
     assert float(video["duration"]) == pytest.approx(2164 / 24)
