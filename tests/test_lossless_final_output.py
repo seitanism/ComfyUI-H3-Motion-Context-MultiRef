@@ -51,14 +51,11 @@ def _run(module, pix_fmt):
     return _FakeVHS.calls[-1], result
 
 
-def test_final_output_pix_fmt_widget_adds_lossless_without_changing_default():
+def test_output_format_widget_keeps_legacy_choices_and_defaults():
     module = _load_stream_module()
     schema = module._vhs_h264_inputs("video/test", True)
     choices, options = schema["pix_fmt"]
-    assert choices == [
-        "yuv420p", "yuv420p10le", "lossless_ffv1", "prores_422_lt",
-        "prores_422", "prores_422_hq", "prores_4444", "prores_4444_xq",
-    ]
+    assert choices == ["yuv420p", "yuv420p10le", "lossless_ffv1", "ProRes"]
     assert options["default"] == "yuv420p"
     assert schema["crf"][1]["default"] == 19
     assert schema["save_metadata"][1]["default"] is False

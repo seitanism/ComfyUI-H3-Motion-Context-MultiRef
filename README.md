@@ -40,7 +40,7 @@ Final AV/Music output prefixes support subfolders, including `%date:yyyy-MM-dd%/
 
 ### ProRes editing output
 
-Select ProRes under **pix_fmt** on either final H3 streaming node. It exports a lossy editing MOV with 24-bit PCM audio. With **trim_to_audio** off, both streams keep their full duration. H.264 remains the default, and `lossless_ffv1` remains available. See the [ProRes profiles and FFmpeg setup](TECHNICAL_ARCHITECTURE.md#prores-editing-output).
+Select **ProRes** under **pix_fmt** on either final H3 streaming node, then choose a **ProRes profile**. It exports a lossy editing MOV with 24-bit PCM audio. With **trim_to_audio** off, both streams keep their full duration. See the [ProRes profiles and FFmpeg setup](TECHNICAL_ARCHITECTURE.md#prores-editing-output).
 
 ## Guides
 

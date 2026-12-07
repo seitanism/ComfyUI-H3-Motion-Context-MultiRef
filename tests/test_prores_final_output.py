@@ -16,11 +16,11 @@ import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = [
-    ("prores_422_lt", 1, "yuv422p10le", "LT", "apcs"),
-    ("prores_422", 2, "yuv422p10le", "Standard", "apcn"),
-    ("prores_422_hq", 3, "yuv422p10le", "HQ", "apch"),
-    ("prores_4444", 4, "yuv444p10le", "4444", "ap4h"),
-    ("prores_4444_xq", 5, "yuv444p10le", "XQ", "ap4x"),
+    ("422 LT", 1, "yuv422p10le", "LT", "apcs"),
+    ("422", 2, "yuv422p10le", "Standard", "apcn"),
+    ("422 HQ", 3, "yuv422p10le", "HQ", "apch"),
+    ("4444", 4, "yuv444p10le", "4444", "ap4h"),
+    ("4444 XQ", 5, "yuv444p10le", "XQ", "ap4x"),
 ]
 
 
@@ -43,8 +43,8 @@ def test_prores_dispatch(h3, monkeypatch, choice, number, pixel_format, profile,
     monkeypatch.setattr(prores, "combine_prores", lambda *args: calls.append(args))
     frames, audio = object(), object()
     for crf, trim in [(0, False), (99, True)]:
-        stream._run_vhs_h264(frames, audio, "sample", choice, crf, False, trim,
-                            True, None, None, "test")
+        stream._run_vhs_h264(frames, audio, "sample", "ProRes", crf, False, trim,
+                            True, None, None, "test", prores_type=choice)
         vhs, common, settings, passed_audio, passed_trim = calls[-1]
         assert isinstance(vhs, vhs_class)
         assert common["images"] is frames
@@ -54,6 +54,21 @@ def test_prores_dispatch(h3, monkeypatch, choice, number, pixel_format, profile,
         assert settings == (number, pixel_format)
     assert calls[0][1] == calls[1][1]
     assert "crf" not in calls[0][1]
+
+
+def test_prores_profile_is_optional_and_defaults_to_hq(h3, monkeypatch):
+    stream, prores = h3
+    for node in (stream.MiniMaxH3StreamLiveMusicVideoToVHS,
+                 stream.MiniMaxH3StreamLiveExtensionAVToVHS):
+        schema = node.INPUT_TYPES()
+        assert "prores_type" not in schema["required"]
+        assert schema["optional"]["prores_type"] == ([p[0] for p in PROFILES], {"default": "422 HQ"})
+    monkeypatch.setattr(stream, "_resolve_vhs_video_combine", lambda: object)
+    monkeypatch.setattr(prores, "combine_prores", lambda _vhs, _common, profile, *_: profile)
+    args = (object(), None, "sample", "ProRes", 19, False, False, True, None, None, "test")
+    assert stream._run_vhs_h264(*args) == (3, "yuv422p10le")
+    with pytest.raises(ValueError, match="Unknown ProRes profile"):
+        stream._run_vhs_h264(*args, prores_type="unknown")
 
 
 def test_missing_encoder_reports_vhs_path_and_remedy(h3, monkeypatch):
@@ -69,6 +84,13 @@ def test_missing_format_reports_how_to_restore_it(h3, monkeypatch):
     monkeypatch.setitem(sys.modules, "folder_paths", SimpleNamespace(folder_names_and_paths={}))
     with pytest.raises(RuntimeError, match="format unavailable.*video_formats/h3-stream-prores.json"):
         prores._register_format(SimpleNamespace())
+
+
+def test_frontend_quality_widgets():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is needed to exercise the frontend extension")
+    subprocess.run([node, str(ROOT / "tests" / "test_stream_output_quality.mjs")], check=True)
 
 
 @pytest.fixture
@@ -133,8 +155,9 @@ def _encode_frame_sequence(stream, vhs, monkeypatch, audio, choice, trim=False,
 
     monkeypatch.setattr(vhs, "ffmpeg_process", capture)
     frames = stream._OneShotFrameSequence(6, generate)
-    result = stream._run_vhs_h264(frames, audio, "synthetic", choice, 81, save_metadata,
-                                 trim, True, {"test": "metadata"}, extra_pnginfo, "test")
+    result = stream._run_vhs_h264(frames, audio, "synthetic", "ProRes", 81, save_metadata,
+                                 trim, True, {"test": "metadata"}, extra_pnginfo, "test",
+                                 prores_type=choice)
     assert seen == list(range(6))
     file_path = Path(result["result"][0][1][-1])
     assert result["ui"]["images"][0]["filename"] == file_path.name
@@ -200,7 +223,7 @@ def test_installed_vhs_short_audio(h3, installed_vhs, monkeypatch, trim):
     vhs, ffprobe = installed_vhs
     audio = {"waveform": torch.zeros(1, 2, 4000), "sample_rate": 48000}
     workflow = {"workflow": {"extra": {"VHS_KeepIntermediate": False}}}
-    movie, _ = _encode_frame_sequence(stream, vhs, monkeypatch, audio, "prores_422_hq",
+    movie, _ = _encode_frame_sequence(stream, vhs, monkeypatch, audio, "422 HQ",
                                       trim, save_metadata=False, extra_pnginfo=workflow)
     info = json.loads(subprocess.check_output(
         [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(movie)]
@@ -216,7 +239,7 @@ def test_installed_vhs_short_audio(h3, installed_vhs, monkeypatch, trim):
 def test_installed_vhs_prores_without_audio(h3, installed_vhs, monkeypatch):
     stream, _ = h3
     vhs, ffprobe = installed_vhs
-    movie, _ = _encode_frame_sequence(stream, vhs, monkeypatch, None, "prores_422_hq")
+    movie, _ = _encode_frame_sequence(stream, vhs, monkeypatch, None, "422 HQ")
     info = json.loads(subprocess.check_output(
         [ffprobe, "-v", "error", "-show_streams", "-of", "json", str(movie)]
     ))
@@ -249,7 +272,7 @@ def test_installed_vhs_seven_clip_music_timing(h3, installed_vhs, monkeypatch):
     audio = {"waveform": torch.zeros((1, 2, 92 * 48000)), "sample_rate": 48000}
     result = stream.MiniMaxH3StreamLiveMusicVideoToVHS().stream_to_vhs(
         video_vae=None, master_audio=audio, input_count=7, context_frames=39,
-        video_overlap_frames=39, pix_fmt="prores_422_hq", trim_to_audio=False,
+        video_overlap_frames=39, pix_fmt="ProRes", prores_type="422 HQ", trim_to_audio=False,
         filename_prefix="seven-clips", **clips,
     )
     assert decoded == released == list(range(1, 8))
