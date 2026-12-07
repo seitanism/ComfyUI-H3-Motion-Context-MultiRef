@@ -540,7 +540,7 @@ A normal ComfyUI `IMAGE` output is a materialized tensor. For long H3 timelines,
 
 The internal frame source is a one-shot sequence tailored to the access pattern used by `VHS_VideoCombine`: VHS asks for `len(images)`, probes `images[0]` for dimensions, and then iterates the source. The sequence primes the generator once so Clip 1 is not decoded twice. Update 9 clones that first frame into independent storage: neither VHS’s first-image local nor the one-shot iterator can retain the entire first decoded batch through a frame view.
 
-Final filename allocation is intentionally left to VHS. The H3 streaming layer passes through `filename_prefix` but does not construct, overwrite, rename, or delete final output paths. VHS therefore owns its normal numbered-output counter across repeated runs. This is a release invariant: final H3 output code must not return to a fixed filename that replaces the previous run.
+VHS allocates the numbered video filename from `filename_prefix` across repeated runs. ProRes audio muxing uses the same VHS-assigned basename with the standard `-audio` suffix.
 
 For generated clips, the streamer:
 
@@ -554,6 +554,26 @@ For generated clips, the streamer:
 For an uploaded Existing Video source, source frames are CFR-indexed to 24 fps and resized in small chunks; only the source seam tail is retained by the streaming iterator before generated Extension 1. The original source IMAGE tensor may still remain alive in ComfyUI’s graph cache.
 
 The AV streamer builds the final audio waveform separately using exact absolute sample boundaries and decoded-audio timebase conformance. Each extension owns its full protected audio overlap in the final buffer, preserving the generation-side feather. At the default 39 frames (65 audio ticks), 57 ticks stay hard-protected and only the final 8 ticks (0.2 s) gradually receive denoising. The whole 1.625-second context is not regenerated. Because assembly copies the extension decode, VAE reconstruction and bounded timebase conformance can still cause small differences outside the feather; this is not a promise of bit-identical original PCM. The Music Video streamer passes the original master waveform through unchanged.
+
+### ProRes editing output
+
+After installing the updated MultiRef package, restart ComfyUI and refresh the browser. In **H3 Stream Final Music Video to VHS** or **H3 Stream AV Extensions to VHS**, set **pix_fmt** to **ProRes** and choose a **ProRes profile**. The default is **422**. The node shows **crf** for H.264 and hides the quality row for `lossless_ffv1`. The CRF and ProRes profile values are saved independently. If you saved a workflow with a profile directly in **pix_fmt**, select **ProRes** and pick that profile again.
+
+ProRes MOV is a lossy editing intermediate for apps such as DaVinci Resolve. Use `lossless_ffv1` for lossless encoding. Browser previews depend on browser codec support. API workflows select ProRes with `pix_fmt="ProRes"` and can set the optional `prores_type` input to any of the profile names below.
+
+| Option | FFmpeg profile | Encoder pixel format |
+| --- | ---: | --- |
+| 422 LT | 1 | `yuv422p10le` |
+| 422 | 2 | `yuv422p10le` |
+| 422 HQ | 3 | `yuv422p10le` |
+| 4444 | 4 | `yuv444p10le` |
+| 4444 XQ | 5 | `yuv444p10le` |
+
+The final streamers can encode ProRes using MultiRef's `h3-stream-prores.json`, registered on demand through VHS's `VHS_video_formats` folder. VHS retains ownership of frame conversion, numbered paths, workflow metadata, and video encoding. Its 16-bit path converts floating-point frames to packed RGB48 one frame at a time. FFmpeg scales full-range RGB to limited-range YUV with the BT.709 matrix and writes BT.709 color primaries, transfer, and matrix to the ProRes frame headers and MOV container. This uses the same BT.709 interpretation of decoded RGB as the existing H.264 output and applies no transfer-function conversion. All profiles omit alpha.
+
+For ProRes with audio, MultiRef remuxes the encoded video stream with the waveform supplied as interleaved float32 PCM. FFmpeg writes `pcm_s24le` without changing sample rate or channel count. A separate remux allows MultiRef to pass `-shortest` only when `trim_to_audio` is enabled. The remux copies the ProRes stream and holds no decoded video frames. The video-only file and the staged muxed file can coexist during the remux, so allow disk space for both. The H.264 and FFV1 paths still use VHS's original audio handling.
+
+Use VideoHelperSuite with custom `VHS_video_formats` support and an FFmpeg build with `prores_ks`, `prores_metadata`, and `pcm_s24le`. The MultiRef install includes its own format definition. If VHS selected a different build, set `VHS_FORCE_FFMPEG_PATH` in the ComfyUI process environment and restart. The **Keep intermediate files** option in VHS controls whether the video-only file is retained after successful audio muxing.
 
 ### Inline VHS preview refresh
 

@@ -1,0 +1,21 @@
+{
+    "main_pass": [
+        "-n",
+        "-c:v", "prores_ks",
+        "-profile:v", ["profile", ["1", "2", "3", "4", "5"], {"default": "2"}],
+        "-pix_fmt", ["pix_fmt", ["yuv422p10le", "yuv444p10le"]],
+        "-alpha_bits", "0",
+        "-vf", "scale=in_range=full:out_range=limited:out_color_matrix=bt709",
+        "-color_range", "tv",
+        "-colorspace", "bt709",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+        "-bsf:v", "prores_metadata=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        "-movflags", "+write_colr"
+    ],
+    "audio_pass": ["-c:a", "pcm_s24le"],
+    "input_color_depth": "16bit",
+    "fake_trc": "bt709",
+    "save_metadata": ["save_metadata", "BOOLEAN", {"default": false}],
+    "extension": "mov"
+}

@@ -38,6 +38,10 @@ The AV/Music controllers select active sections and previews. Their final stream
 
 Final AV/Music output prefixes support subfolders, including `%date:yyyy-MM-dd%/MiniMax_H3_`. Dates use the server's local clock. VHS still allocates numbered filenames inside ComfyUI's output directory.
 
+### ProRes editing output
+
+Select **ProRes** under **pix_fmt** on either final H3 streaming node, then choose a **ProRes profile**. It exports a lossy editing MOV with 24-bit PCM audio. With **trim_to_audio** off, both streams keep their full duration. See the [ProRes profiles and FFmpeg setup](TECHNICAL_ARCHITECTURE.md#prores-editing-output).
+
 ## Guides
 
 - [Workflow guide](example_workflows/README.md) — controls and usage.

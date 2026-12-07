@@ -53,6 +53,17 @@ def sample_boundary_from_frames(*a, **k):
 
 _LOG = logging.getLogger("h3_motion_context.streaming_vhs")
 
+_PRORES_PROFILES = {
+    "422 LT": (1, "yuv422p10le"),
+    "422": (2, "yuv422p10le"),
+    "422 HQ": (3, "yuv422p10le"),
+    "4444": (4, "yuv444p10le"),
+    "4444 XQ": (5, "yuv444p10le"),
+}
+_DEFAULT_PRORES_TYPE = "422"
+_OUTPUT_FORMATS = ["yuv420p", "yuv420p10le", "lossless_ffv1", "ProRes"]
+_PRORES_TYPE_INPUT = (list(_PRORES_PROFILES), {"default": _DEFAULT_PRORES_TYPE})
+
 
 def _rgb_gib(frames, height, width):
     return int(frames) * int(height) * int(width) * 3 * 4 / float(1024 ** 3)
@@ -436,7 +447,7 @@ def _assemble_av_audio(
 def _vhs_h264_inputs(filename_default, trim_default):
     return {
         "filename_prefix": ("STRING", {"default": filename_default}),
-        "pix_fmt": (["yuv420p", "yuv420p10le", "lossless_ffv1"], {"default": "yuv420p"}),
+        "pix_fmt": (_OUTPUT_FORMATS, {"default": "yuv420p"}),
         "crf": ("INT", {"default": 19, "min": 0, "max": 100, "step": 1}),
         "save_metadata": ("BOOLEAN", {"default": False}),
         "trim_to_audio": ("BOOLEAN", {"default": bool(trim_default)}),
@@ -477,7 +488,11 @@ def _run_vhs_h264(
     prompt,
     extra_pnginfo,
     unique_id,
+    *,
+    prores_type=_DEFAULT_PRORES_TYPE,
 ):
+    if pix_fmt not in _OUTPUT_FORMATS:
+        raise ValueError(f"Unknown output format {pix_fmt!r}. Select one of {_OUTPUT_FORMATS}.")
     vhs_cls = _resolve_vhs_video_combine()
     vhs = vhs_cls()
 
@@ -496,28 +511,35 @@ def _run_vhs_h264(
     output_format = "video/ffv1-mkv" if lossless else "video/h264-mp4"
     output_pix_fmt = "rgb48le" if lossless else str(pix_fmt)
 
-    result = vhs.combine_video(
+    common = dict(
         frame_rate=24,
         loop_count=0,
         images=frames,
         filename_prefix=_expand_output_prefix(filename_prefix),
-        format=output_format,
         pingpong=False,
         save_output=bool(save_output),
         prompt=prompt,
         extra_pnginfo=extra_pnginfo,
-        audio=audio,
         unique_id=unique_id,
-        pix_fmt=output_pix_fmt,
-        crf=int(crf),
         save_metadata=bool(save_metadata),
-        trim_to_audio=bool(trim_to_audio),
     )
+    if pix_fmt == "ProRes":
+        from .h3_prores import combine_prores
+
+        profile = _PRORES_PROFILES.get(prores_type)
+        if profile is None:
+            raise ValueError(f"Unknown ProRes profile {prores_type!r}. Select one of {list(_PRORES_PROFILES)}.")
+        result = combine_prores(vhs, common, profile, audio, trim_to_audio)
+    else:
+        result = vhs.combine_video(
+            **common, format=output_format, audio=audio, pix_fmt=output_pix_fmt,
+            crf=int(crf), trim_to_audio=bool(trim_to_audio),
+        )
 
     # VHS's own browser-side preview is only installed for nodes whose class
     # name is literally VHS_VideoCombine.  These H3 streaming nodes call VHS
     # internally, so preserve the normal VHS ``gifs`` UI payload and also expose
-    # the same saved MP4 through ComfyUI's native PreviewVideo representation
+    # the same saved file through ComfyUI's native PreviewVideo representation
     # (``images`` + ``animated``).  This restores a visible final video preview
     # without materializing the final RGB movie as an IMAGE tensor.
     if isinstance(result, dict):
@@ -579,6 +601,7 @@ class MiniMaxH3StreamLiveExtensionAVToVHS:
         }
         required.update(_vhs_h264_inputs("video/masked_av_extension", True))
         optional = {
+            "prores_type": _PRORES_TYPE_INPUT,
             "source_frames": ("IMAGE", {"lazy": True}),
             "source_audio": ("AUDIO", {"lazy": True}),
             "starter_latent": ("LATENT", {"lazy": True}),
@@ -712,6 +735,7 @@ class MiniMaxH3StreamLiveExtensionAVToVHS:
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
+        prores_type=_DEFAULT_PRORES_TYPE,
         **kwargs,
     ):
         limit = self._extension_limit(input_count, active_extensions)
@@ -852,6 +876,7 @@ class MiniMaxH3StreamLiveExtensionAVToVHS:
             prompt,
             extra_pnginfo,
             unique_id,
+            prores_type=prores_type,
         )
 
 
@@ -1014,6 +1039,7 @@ class MiniMaxH3StreamLiveMusicVideoToVHS:
         }
         required.update(_vhs_h264_inputs("video/h3_music_video", False))
         optional = {
+            "prores_type": _PRORES_TYPE_INPUT,
             # Optional execution-order gate. In the bundled Music Video workflow
             # this is fed by the highest enabled per-clip VHS preview.
             "preview_gate": ("VHS_FILENAMES", {"lazy": True}),
@@ -1145,6 +1171,7 @@ class MiniMaxH3StreamLiveMusicVideoToVHS:
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
+        prores_type=_DEFAULT_PRORES_TYPE,
         **kwargs,
     ):
         limit = self._clip_limit(input_count, active_clips)
@@ -1225,4 +1252,5 @@ class MiniMaxH3StreamLiveMusicVideoToVHS:
             prompt,
             extra_pnginfo,
             unique_id,
+            prores_type=prores_type,
         )
