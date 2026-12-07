@@ -1,6 +1,8 @@
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 STREAM = ROOT / "h3_streaming_vhs.py"
 
@@ -53,7 +55,10 @@ def test_final_output_pix_fmt_widget_adds_lossless_without_changing_default():
     module = _load_stream_module()
     schema = module._vhs_h264_inputs("video/test", True)
     choices, options = schema["pix_fmt"]
-    assert choices == ["yuv420p", "yuv420p10le", "lossless_ffv1"]
+    assert choices == [
+        "yuv420p", "yuv420p10le", "lossless_ffv1", "prores_422_lt",
+        "prores_422", "prores_422_hq", "prores_4444", "prores_4444_xq",
+    ]
     assert options["default"] == "yuv420p"
     assert schema["crf"][1]["default"] == 19
     assert schema["save_metadata"][1]["default"] is False
@@ -61,11 +66,12 @@ def test_final_output_pix_fmt_widget_adds_lossless_without_changing_default():
     assert schema["save_output"][1]["default"] is True
 
 
-def test_existing_h264_output_path_is_unchanged():
+@pytest.mark.parametrize("pix_fmt", ["yuv420p", "yuv420p10le"])
+def test_existing_h264_output_path_is_unchanged(pix_fmt):
     module = _load_stream_module()
-    call, result = _run(module, "yuv420p")
+    call, result = _run(module, pix_fmt)
     assert call["format"] == "video/h264-mp4"
-    assert call["pix_fmt"] == "yuv420p"
+    assert call["pix_fmt"] == pix_fmt
     assert call["crf"] == 19
     assert call["save_metadata"] is False
     assert call["trim_to_audio"] is True
